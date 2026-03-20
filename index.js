@@ -11,7 +11,7 @@ const { FaissStore } = require('@langchain/community/vectorstores/faiss');
 const { dbPath } = require('./constants');
 const toolsMap = require('./tools');// 引入工具集
 require('./init-vector-db'); // 初始化向量数据库
-
+const { z } = require('zod/v4');
 // 向量化
 const embeddings = new AlibabaTongyiEmbeddings({
   modelName: process.env.EMBEDDING_MODEL,
@@ -160,6 +160,47 @@ app.post('/api/chat', validateChatRequest, async (req, res) => {
           historyMessages.push(result)
 
           // TODO 重新调用一次LLM对话
+          const secondResponse = await fetch(`${API_BASE_URL}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${ARK_API_KEY}`
+            },
+            body: JSON.stringify({
+              model: MODEL_NAME,
+              messages: [
+                {
+                  role: 'system',
+                  content: `
+                    ## 角色
+                    你是一个专业的前端编程导师，你擅长 React、Webpack、Antd 这些前端流程的框架。你能够由浅入深的回答用户关于前端的问题。
+                    ## 历史对话
+                    ${summarizeContent}
+                    ## 参考内容
+                    你可以基于这些参考内容回答用户的问题： ${externalContent}
+                    ## 任务
+                    请根据用户的问题，给出详细、准确的回答。
+                    ## 输出规范
+                    -关于代码的问题，你能按照“设计思路”、“代码实现”两个维度来回答。
+                    -关于其他问题，你可以拒绝回答。
+                 `
+                },
+                { role: 'user', content: query },
+                ...(Array.isArray(result) ? result : [result])
+              ],
+              stream: true,
+              tools
+            })
+          });
+
+          if (!secondResponse.ok) {
+            throw new Error(`HTTP error! status: ${secondResponse.status}`)
+          }
+
+          const secondAiResponse = await handleSseResponse(res, secondResponse.body)
+          if (secondAiResponse) {
+            historyMessages.push({ role: 'assistant', content: secondAiResponse.content })
+          }
         }
       }
     }
@@ -239,7 +280,8 @@ async function handleSseResponse(res = {write: () => {}}, stream) {
   }
 
   if(type === 'tool') {
-    res.write(`data: {"content": ---> 执行完毕：${functionName}"}\n\n`)
+    // 注意：SSE 里必须是合法 JSON，否则前端可能解析失败而不渲染
+    res.write(`data: {"content": "执行完毕：${functionName}"}\n\n`)
   }
   return {
     type,content,functionName
